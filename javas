@@ -1,0 +1,593 @@
+const DEFAULT_TOURNAMENTS = [
+  { id: 1, name: "ARENA CUP", game: "Counter-Strike 2", type: "TACTICAL SHOOTER", date: "20 декабря 2026", teams: 16, prize: "10 000 ₽", icon: "⌖" },
+  { id: 2, name: "MOBA CLASH", game: "Dota 2", type: "MULTIPLAYER BATTLE", date: "24 декабря 2026", teams: 8, prize: "8 000 ₽", icon: "◈" },
+  { id: 3, name: "VALORANT SHOWDOWN", game: "Valorant", type: "TACTICAL SHOOTER", date: "28 декабря 2026", teams: 16, prize: "12 000 ₽", icon: "✦" }
+];
+
+const TEAMS_STORAGE_KEY = "gameArenaTeams";
+const TOURNAMENTS_STORAGE_KEY = "gameArenaTournaments";
+const BRACKETS_STORAGE_KEY = "gameArenaBrackets";
+const ADMIN_PIN = "1234";
+
+let tournaments = loadTournaments();
+let teams = loadTeams();
+let brackets = loadBrackets();
+let isAdminUnlocked = false;
+let selectedBracketTournament = "";
+
+function cloneData(data) {
+  return JSON.parse(JSON.stringify(data));
+}
+
+function loadTournaments() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TOURNAMENTS_STORAGE_KEY));
+    return Array.isArray(saved) && saved.length ? saved : cloneData(DEFAULT_TOURNAMENTS);
+  } catch {
+    return cloneData(DEFAULT_TOURNAMENTS);
+  }
+}
+
+function saveTournaments() {
+  localStorage.setItem(TOURNAMENTS_STORAGE_KEY, JSON.stringify(tournaments));
+}
+
+function loadTeams() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TEAMS_STORAGE_KEY));
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTeams() {
+  localStorage.setItem(TEAMS_STORAGE_KEY, JSON.stringify(teams));
+}
+
+function loadBrackets() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(BRACKETS_STORAGE_KEY));
+    return saved && typeof saved === "object" ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBrackets() {
+  localStorage.setItem(BRACKETS_STORAGE_KEY, JSON.stringify(brackets));
+}
+
+function escapeHTML(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[char]));
+}
+
+/* --- РЕНДЕР ТУРНИРОВ --- */
+function renderTournaments() {
+  const countWord = tournaments.length === 1 ? "ТУРНИР" : tournaments.length < 5 ? "ТУРНИРА" : "ТУРНИРОВ";
+  document.getElementById("tournamentCount").textContent = `${String(tournaments.length).padStart(2, "0")} ${countWord}`;
+
+  document.getElementById("tournamentList").innerHTML = tournaments.map(t => `
+    <article class="tournament-card">
+      <div class="game-icon">${escapeHTML(t.icon)}</div>
+      <span class="game-type">${escapeHTML(t.type)}</span>
+      <h3>${escapeHTML(t.name)}</h3>
+      <div class="tournament-game">${escapeHTML(t.game)}</div>
+      <div class="tournament-meta">
+        <span>◷ ${escapeHTML(t.date)}</span>
+        <span>♙ До ${Number(t.teams) || 16} команд</span>
+      </div>
+      <div class="tournament-meta">
+        <span>ПРИЗОВОЙ ФОНД</span>
+        <strong class="prize-value">${escapeHTML(t.prize)}</strong>
+      </div>
+    </article>
+  `).join("");
+
+  const select = document.getElementById("tournamentSelect");
+  const currentValue = select.value;
+  select.innerHTML =
+    '<option value="">Выберите турнир</option>' +
+    tournaments.map(t => `<option value="${escapeHTML(t.name)}">${escapeHTML(t.name)}</option>`).join("");
+  if (tournaments.some(t => t.name === currentValue)) {
+    select.value = currentValue;
+  }
+
+  renderBracket();
+  if (isAdminUnlocked) {
+    renderAdminTournaments();
+    renderAdminBracket();
+  }
+}
+
+/* --- РЕНДЕР КОМАНД И РЕЙТИНГА --- */
+function renderTeams() {
+  const tbody = document.getElementById("teamTable");
+  document.getElementById("teamCount").textContent = `${teams.length} КОМАНД`;
+  document.getElementById("emptyState").style.display = teams.length ? "none" : "block";
+
+  tbody.innerHTML = teams.map((team, index) => `
+    <tr>
+      <td>${String(index + 1).padStart(2, "0")}</td>
+      <td class="team-name">${escapeHTML(team.team)}</td>
+      <td>${escapeHTML(team.captain)}</td>
+      <td>${escapeHTML(team.game)}</td>
+      <td>${escapeHTML(team.tournament)}</td>
+      <td class="points">${Number(team.points) || 0} очк.</td>
+    </tr>
+  `).join("");
+
+  renderRating();
+  if (isAdminUnlocked) {
+    renderAdminTeams();
+  }
+}
+
+function renderRating() {
+  const sorted = [...teams].sort((a, b) => (Number(b.points) || 0) - (Number(a.points) || 0));
+  const leader = sorted[0];
+
+  document.getElementById("leaderName").textContent = leader ? leader.team.toUpperCase() : "ПОКА НЕТ ЛИДЕРА";
+  document.getElementById("leaderPoints").textContent = leader
+    ? `${Number(leader.points) || 0} очков · ${leader.game}`
+    : "Зарегистрируй команду, чтобы начать рейтинг.";
+
+  document.getElementById("ratingList").innerHTML = sorted.length
+    ? sorted.map((team, index) => `
+        <div class="rating-row">
+          <span class="rank">${String(index + 1).padStart(2, "0")}</span>
+          <span class="rating-team">${escapeHTML(team.team)}</span>
+          <span class="rating-score">${Number(team.points) || 0} PTS</span>
+        </div>
+      `).join("")
+    : '<p class="empty-rating">Рейтинг появится после регистрации команд.</p>';
+}
+
+/* --- ТУРНИРНАЯ СЕТКА --- */
+function syncBracketSelectors() {
+  const select = document.getElementById("bracketTournamentSelect");
+  if (!select) return;
+
+  const previous = selectedBracketTournament || select.value;
+  select.innerHTML =
+    '<option value="">Выберите турнир</option>' +
+    tournaments.map(t => `<option value="${escapeHTML(t.name)}">${escapeHTML(t.name)}</option>`).join("");
+
+  if (tournaments.some(t => t.name === previous)) {
+    select.value = previous;
+    selectedBracketTournament = previous;
+  } else if (tournaments.length) {
+    selectedBracketTournament = tournaments[0].name;
+    select.value = selectedBracketTournament;
+  } else {
+    selectedBracketTournament = "";
+  }
+}
+
+function buildSingleEliminationRounds(entrants) {
+  const cleanEntrants = entrants.filter(Boolean);
+  if (cleanEntrants.length < 2) return [];
+
+  let size = 2;
+  while (size < cleanEntrants.length) size *= 2;
+
+  const padded = [...cleanEntrants];
+  while (padded.length < size) padded.push("BYE");
+
+  const firstRoundMatches = [];
+  for (let i = 0; i < padded.length; i += 2) {
+    const teamA = padded[i];
+    const teamB = padded[i + 1];
+    let winner = null;
+
+    if (teamA === "BYE" && teamB !== "BYE") winner = teamB;
+    else if (teamB === "BYE" && teamA !== "BYE") winner = teamA;
+
+    firstRoundMatches.push({
+      id: `r0-m${i / 2}`,
+      teamA,
+      teamB,
+      winner
+    });
+  }
+
+  const rounds = [firstRoundMatches];
+  let prevRound = firstRoundMatches;
+
+  while (prevRound.length > 1) {
+    const nextMatches = [];
+    for (let i = 0; i < prevRound.length; i += 2) {
+      nextMatches.push({
+        id: `r${rounds.length}-m${i / 2}`,
+        teamA: null,
+        teamB: null,
+        winner: null
+      });
+    }
+    rounds.push(nextMatches);
+    prevRound = nextMatches;
+  }
+
+  propagateWinners(rounds);
+  return rounds;
+}
+
+function propagateWinners(rounds) {
+  for (let r = 0; r < rounds.length - 1; r++) {
+    const current = rounds[r];
+    const next = rounds[r + 1];
+
+    for (let m = 0; m < next.length; m++) {
+      const matchA = current[m * 2];
+      const matchB = current[m * 2 + 1];
+      const target = next[m];
+
+      const nextA = matchA && matchA.winner && matchA.winner !== "BYE" ? matchA.winner : null;
+      const nextB = matchB && matchB.winner && matchB.winner !== "BYE" ? matchB.winner : null;
+
+      target.teamA = nextA;
+      target.teamB = nextB;
+
+      if (target.winner && target.winner !== target.teamA && target.winner !== target.teamB) {
+        target.winner = null;
+      }
+    }
+  }
+}
+
+function getRoundTitle(roundIdx, totalRounds) {
+  const remaining = totalRounds - roundIdx;
+  if (remaining === 1) return "ФИНАЛ";
+  if (remaining === 2) return "ПОЛУФИНАЛ";
+  if (remaining === 3) return "ЧЕТВЕРТЬФИНАЛ";
+  return `РАУНД ${roundIdx + 1}`;
+}
+
+function renderBracket() {
+  syncBracketSelectors();
+  const label = document.getElementById("bracketTournamentLabel");
+  const view = document.getElementById("bracketView");
+  if (!label || !view) return;
+
+  const activeName = selectedBracketTournament || (tournaments[0] ? tournaments[0].name : "");
+  const bracket = activeName ? brackets[activeName] : null;
+
+  label.textContent = activeName ? activeName.toUpperCase() : "НЕ ВЫБРАНА";
+
+  if (!bracket || !Array.isArray(bracket.rounds) || !bracket.rounds.length) {
+    view.innerHTML = '<p class="empty-rating">Сетка для выбранного турнира пока не сформирована.</p>';
+    return;
+  }
+
+  view.innerHTML = `
+    <div class="bracket-rounds">
+      ${bracket.rounds.map((round, rIdx) => `
+        <div class="bracket-round">
+          <div class="bracket-round-title">${getRoundTitle(rIdx, bracket.rounds.length)}</div>
+          ${round.map((match, mIdx) => {
+            const a = match.teamA || "ОЖИДАНИЕ";
+            const b = match.teamB || "ОЖИДАНИЕ";
+            const aWin = match.winner && match.winner === match.teamA;
+            const bWin = match.winner && match.winner === match.teamB;
+            return `
+              <div class="bracket-match">
+                <div class="bracket-slot ${aWin ? "is-winner" : ""}">
+                  <span>${escapeHTML(a)}</span>
+                  ${aWin ? "<b>WIN</b>" : ""}
+                </div>
+                <div class="bracket-slot ${bWin ? "is-winner" : ""}">
+                  <span>${escapeHTML(b)}</span>
+                  ${bWin ? "<b>WIN</b>" : ""}
+                </div>
+                <div class="bracket-match-meta">МАТЧ #${mIdx + 1}</div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderAdminBracket() {
+  const editor = document.getElementById("adminBracketEditor");
+  if (!editor) return;
+
+  const activeName = document.getElementById("bracketTournamentSelect")?.value || selectedBracketTournament;
+  const bracket = activeName ? brackets[activeName] : null;
+
+  if (!bracket || !bracket.rounds.length) {
+    editor.innerHTML = '<p class="empty-rating">Нажмите «Сформировать сетку», чтобы настроить матчи этого турнира.</p>';
+    return;
+  }
+
+  editor.innerHTML = bracket.rounds.map((round, rIdx) => `
+    <div class="admin-round-block">
+      <div class="bracket-round-title">${getRoundTitle(rIdx, bracket.rounds.length)}</div>
+      ${round.map((match, mIdx) => {
+        const canPick = match.teamA && match.teamA !== "BYE" && match.teamB && match.teamB !== "BYE";
+        return `
+          <div class="admin-match-row">
+            <span class="admin-match-label">Матч ${mIdx + 1}:</span>
+            <button type="button" class="mini-btn ${match.winner === match.teamA ? "active-win" : ""}"
+              ${!canPick ? "disabled" : ""}
+              onclick="setMatchWinner('${escapeHTML(activeName)}', ${rIdx}, ${mIdx}, '${escapeHTML(match.teamA || "")}')">
+              ${escapeHTML(match.teamA || "TBD")}
+            </button>
+            <span class="vs-tag">VS</span>
+            <button type="button" class="mini-btn ${match.winner === match.teamB ? "active-win" : ""}"
+              ${!canPick ? "disabled" : ""}
+              onclick="setMatchWinner('${escapeHTML(activeName)}', ${rIdx}, ${mIdx}, '${escapeHTML(match.teamB || "")}')">
+              ${escapeHTML(match.teamB || "TBD")}
+            </button>
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `).join("");
+}
+
+document.getElementById("bracketTournamentSelect").addEventListener("change", event => {
+  selectedBracketTournament = event.target.value;
+  renderBracket();
+  if (isAdminUnlocked) renderAdminBracket();
+});
+
+document.getElementById("generateBracketBtn").addEventListener("click", () => {
+  if (!isAdminUnlocked) return;
+  const tName = document.getElementById("bracketTournamentSelect").value;
+  if (!tName) return;
+
+  selectedBracketTournament = tName;
+  const tournamentTeams = teams
+    .filter(item => item.tournament === tName)
+    .map(item => item.team);
+
+  const pool = tournamentTeams.length >= 2
+    ? tournamentTeams
+    : teams.map(item => item.team);
+
+  if (pool.length < 2) {
+    alert("Для формирования сетки нужно минимум 2 зарегистрированные команды.");
+    return;
+  }
+
+  brackets[tName] = {
+    tournament: tName,
+    rounds: buildSingleEliminationRounds(pool)
+  };
+  saveBrackets();
+  renderBracket();
+  renderAdminBracket();
+});
+
+document.getElementById("clearBracketBtn").addEventListener("click", () => {
+  if (!isAdminUnlocked) return;
+  const tName = document.getElementById("bracketTournamentSelect").value;
+  if (!tName || !brackets[tName]) return;
+
+  delete brackets[tName];
+  saveBrackets();
+  renderBracket();
+  renderAdminBracket();
+});
+
+window.setMatchWinner = function(tName, roundIdx, matchIdx, winnerName) {
+  if (!isAdminUnlocked) return;
+  const bracket = brackets[tName];
+  if (!bracket || !bracket.rounds[roundIdx] || !bracket.rounds[roundIdx][matchIdx]) return;
+
+  const match = bracket.rounds[roundIdx][matchIdx];
+  if (!winnerName || winnerName === "BYE") return;
+  if (winnerName !== match.teamA && winnerName !== match.teamB) return;
+
+  match.winner = match.winner === winnerName ? null : winnerName;
+  propagateWinners(bracket.rounds);
+  saveBrackets();
+  renderBracket();
+  renderAdminBracket();
+};
+
+/* --- АДМИН-ПАНЕЛЬ --- */
+const adminPanel = document.getElementById("adminPanel");
+const adminAuthBox = document.getElementById("adminAuthBox");
+const adminWorkspace = document.getElementById("adminWorkspace");
+
+function syncAdminView() {
+  adminAuthBox.hidden = isAdminUnlocked;
+  adminWorkspace.hidden = !isAdminUnlocked;
+  if (isAdminUnlocked) {
+    renderAdminTournaments();
+    renderAdminTeams();
+    renderAdminBracket();
+  }
+}
+
+document.getElementById("openAdminBtn").addEventListener("click", () => {
+  adminPanel.hidden = false;
+  syncAdminView();
+  adminPanel.scrollIntoView({ behavior: "smooth" });
+});
+
+document.getElementById("closeAdminBtn").addEventListener("click", () => {
+  adminPanel.hidden = true;
+});
+
+document.getElementById("adminAuthForm").addEventListener("submit", event => {
+  event.preventDefault();
+  const pin = document.getElementById("adminPinInput").value.trim();
+  const msg = document.getElementById("adminAuthMessage");
+
+  if (pin === ADMIN_PIN) {
+    isAdminUnlocked = true;
+    msg.textContent = "";
+    document.getElementById("adminPinInput").value = "";
+    syncAdminView();
+  } else {
+    msg.style.color = "#ff655c";
+    msg.textContent = "Неверный PIN-код. Попробуйте 1234.";
+  }
+});
+
+function resetTournamentForm() {
+  document.getElementById("tournamentForm").reset();
+  document.getElementById("editTournamentId").value = "";
+  document.getElementById("tTeams").value = "16";
+  document.getElementById("saveTournamentBtn").textContent = "ДОБАВИТЬ ТУРНИР";
+  document.getElementById("cancelEditTournamentBtn").hidden = true;
+}
+
+document.getElementById("cancelEditTournamentBtn").addEventListener("click", resetTournamentForm);
+
+document.getElementById("tournamentForm").addEventListener("submit", event => {
+  event.preventDefault();
+  const editId = document.getElementById("editTournamentId").value;
+  const payload = {
+    name: document.getElementById("tName").value.trim(),
+    game: document.getElementById("tGame").value.trim(),
+    type: document.getElementById("tType").value.trim().toUpperCase(),
+    date: document.getElementById("tDate").value.trim(),
+    teams: Math.max(2, Number(document.getElementById("tTeams").value) || 16),
+    prize: document.getElementById("tPrize").value.trim(),
+    icon: document.getElementById("tIcon").value
+  };
+
+  if (!payload.name || !payload.game || !payload.type || !payload.date || !payload.prize) return;
+
+  if (editId) {
+    const idx = tournaments.findIndex(t => String(t.id) === String(editId));
+    if (idx !== -1) {
+      tournaments[idx] = { ...tournaments[idx], ...payload };
+    }
+  } else {
+    const nextId = tournaments.reduce((max, t) => Math.max(max, Number(t.id) || 0), 0) + 1;
+    tournaments.push({ id: nextId, ...payload });
+  }
+
+  saveTournaments();
+  resetTournamentForm();
+  renderTournaments();
+});
+
+function renderAdminTournaments() {
+  document.getElementById("adminTournamentBadge").textContent = `${tournaments.length}`;
+  document.getElementById("adminTournamentList").innerHTML = tournaments.length
+    ? tournaments.map(t => `
+        <div class="admin-item">
+          <div class="admin-item-info">
+            <strong>${escapeHTML(t.icon)} ${escapeHTML(t.name)}</strong>
+            <span>${escapeHTML(t.game)} · ${escapeHTML(t.date)} · ${escapeHTML(t.prize)}</span>
+          </div>
+          <div class="admin-item-actions">
+            <button type="button" class="mini-btn" onclick="startEditTournament(${t.id})">ИЗМ.</button>
+            <button type="button" class="mini-btn danger" onclick="deleteTournament(${t.id})">УД.</button>
+          </div>
+        </div>
+      `).join("")
+    : '<p class="empty-rating">Турниров пока нет.</p>';
+}
+
+window.startEditTournament = function(id) {
+  const t = tournaments.find(item => item.id === id);
+  if (!t) return;
+  document.getElementById("editTournamentId").value = t.id;
+  document.getElementById("tName").value = t.name;
+  document.getElementById("tGame").value = t.game;
+  document.getElementById("tType").value = t.type;
+  document.getElementById("tDate").value = t.date;
+  document.getElementById("tTeams").value = t.teams;
+  document.getElementById("tPrize").value = t.prize;
+  document.getElementById("tIcon").value = t.icon;
+  document.getElementById("saveTournamentBtn").textContent = "СОХРАНИТЬ ИЗМЕНЕНИЯ";
+  document.getElementById("cancelEditTournamentBtn").hidden = false;
+};
+
+window.deleteTournament = function(id) {
+  tournaments = tournaments.filter(item => item.id !== id);
+  saveTournaments();
+  renderTournaments();
+};
+
+function renderAdminTeams() {
+  document.getElementById("adminTeamBadge").textContent = `${teams.length}`;
+  document.getElementById("adminTeamList").innerHTML = teams.length
+    ? teams.map((team, index) => `
+        <div class="admin-item">
+          <div class="admin-item-info">
+            <strong>${escapeHTML(team.team)}</strong>
+            <span>Капитан: ${escapeHTML(team.captain)} · ${escapeHTML(team.tournament)}</span>
+          </div>
+          <div class="admin-item-actions">
+            <button type="button" class="mini-btn" onclick="changeTeamPoints(${index}, 1)">+1</button>
+            <button type="button" class="mini-btn" onclick="changeTeamPoints(${index}, 3)">+3</button>
+            <input type="number" class="points-input" value="${Number(team.points) || 0}" aria-label="Очки команды" onchange="setTeamPoints(${index}, this.value)">
+            <button type="button" class="mini-btn danger" onclick="deleteTeam(${index})">✕</button>
+          </div>
+        </div>
+      `).join("")
+    : '<p class="empty-rating">Зарегистрированных команд пока нет.</p>';
+}
+
+window.changeTeamPoints = function(index, delta) {
+  if (!teams[index]) return;
+  teams[index].points = (Number(teams[index].points) || 0) + delta;
+  saveTeams();
+  renderTeams();
+};
+
+window.setTeamPoints = function(index, value) {
+  if (!teams[index]) return;
+  teams[index].points = Number(value) || 0;
+  saveTeams();
+  renderTeams();
+};
+
+window.deleteTeam = function(index) {
+  teams.splice(index, 1);
+  saveTeams();
+  renderTeams();
+};
+
+document.getElementById("resetDemoBtn").addEventListener("click", () => {
+  if (!isAdminUnlocked) return;
+  tournaments = cloneData(DEFAULT_TOURNAMENTS);
+  saveTournaments();
+  resetTournamentForm();
+  renderTournaments();
+});
+
+/* --- РЕГИСТРАЦИЯ КОМАНДЫ --- */
+document.getElementById("teamForm").addEventListener("submit", event => {
+  event.preventDefault();
+  const team = document.getElementById("teamName").value.trim();
+  const captain = document.getElementById("captainName").value.trim();
+  const game = document.getElementById("gameSelect").value;
+  const tournament = document.getElementById("tournamentSelect").value;
+  const message = document.getElementById("formMessage");
+
+  if (!team || !captain || !game || !tournament) {
+    message.style.color = "#ff655c";
+    message.textContent = "Заполни все поля формы.";
+    return;
+  }
+  if (teams.some(item => item.team.toLowerCase() === team.toLowerCase())) {
+    message.style.color = "#ff655c";
+    message.textContent = "Команда с таким названием уже зарегистрирована.";
+    return;
+  }
+  teams.push({ team, captain, game, tournament, points: 0 });
+  saveTeams();
+  renderTeams();
+  event.target.reset();
+  message.style.color = "#57df9b";
+  message.textContent = "Команда успешно зарегистрирована! Она добавлена в таблицу.";
+});
+
+renderTournaments();
+renderTeams();
